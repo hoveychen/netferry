@@ -107,11 +107,42 @@ export function onSidecarDisconnected() {
   currentStatsUrl = null;
 }
 
+function normalizeRuleSet(ruleSet: RuleSet): RuleSet {
+  return {
+    rules: ruleSet.rules ?? {},
+    ruleGroups: ruleSet.ruleGroups ?? [],
+    finalRoute: ruleSet.finalRoute ?? EMPTY_RULE_SET.finalRoute,
+    knownHosts: ruleSet.knownHosts ?? [],
+  };
+}
+
+/**
+ * rules.json was changed outside the app (`netferry-tunnel rules`, a hand
+ * edit). The backend already pushed it to the sidecar; adopt it as the store
+ * state so every page re-renders from it. Editors keep their local drafts;
+ * saving one applies it onto this state (and the backend merges any later
+ * external change, see `saveRules`).
+ */
+export function onRulesChangedExternally(ruleSet: RuleSet) {
+  useRuleStore.setState({ ruleSet: normalizeRuleSet(ruleSet), loaded: true });
+}
+
 export const useRuleStore = create<RuleStore>((set, get) => {
   /** Persist a new rule set; push it to the sidecar when routing changed. */
   const commit = (next: RuleSet, pushRoutes = true) => {
+    const base = get().ruleSet;
     set({ ruleSet: next });
-    saveRules(next).catch((err) => console.error("Failed to persist rules:", err));
+    saveRules(next, base)
+      .then((written) => {
+        // The backend merged our edit onto an externally changed file. Adopt
+        // the merged result unless a newer local edit already superseded
+        // `next` (its own save will return the newer merge).
+        if (get().ruleSet !== next || JSON.stringify(written) === JSON.stringify(next)) return;
+        const merged = normalizeRuleSet(written);
+        set({ ruleSet: merged });
+        syncRoutesToSidecar(merged);
+      })
+      .catch((err) => console.error("Failed to persist rules:", err));
     if (pushRoutes) syncRoutesToSidecar(next);
   };
 
@@ -141,12 +172,7 @@ export const useRuleStore = create<RuleStore>((set, get) => {
       set({ priorities });
       syncPrioritiesToSidecar(priorities);
       if (!ruleSet) return;
-      const normalized: RuleSet = {
-        rules: ruleSet.rules ?? {},
-        ruleGroups: ruleSet.ruleGroups ?? [],
-        finalRoute: ruleSet.finalRoute ?? EMPTY_RULE_SET.finalRoute,
-        knownHosts: ruleSet.knownHosts ?? [],
-      };
+      const normalized = normalizeRuleSet(ruleSet);
       set({ ruleSet: normalized, loaded: true });
       // Re-push so a mid-session reload propagates without reconnecting.
       // No-op when not connected.

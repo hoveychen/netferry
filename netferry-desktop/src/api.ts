@@ -67,8 +67,13 @@ export function getRules() {
   return invoke<RuleSet>("get_rules");
 }
 
-export function saveRules(rules: RuleSet) {
-  return invoke<void>("save_rules", { rules });
+/**
+ * Persist `rules`, edited from `base`. If rules.json changed on disk since
+ * (e.g. `netferry-tunnel rules add`), the edit is merged onto the file; the
+ * resolved rule set that was written is returned.
+ */
+export function saveRules(rules: RuleSet, base?: RuleSet) {
+  return invoke<RuleSet>("save_rules", { rules, base: base ?? null });
 }
 
 // ── Profile groups ──

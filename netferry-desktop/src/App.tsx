@@ -16,7 +16,7 @@ import { WindowsChrome } from "@/components/WindowsChrome";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useGroupStore } from "@/stores/groupStore";
 import { useProfileStore } from "@/stores/profileStore";
-import { useRuleStore } from "@/stores/ruleStore";
+import { onRulesChangedExternally, useRuleStore } from "@/stores/ruleStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import {
   addProfileToGroup,
@@ -24,7 +24,7 @@ import {
   importProfile,
   importProfileFromFile,
 } from "@/api";
-import type { ConnectionStatus, DeployProgress, Profile, TunnelError } from "@/types";
+import type { ConnectionStatus, DeployProgress, Profile, RuleSet, TunnelError } from "@/types";
 import dragStyles from "@/drag.module.css";
 
 const DestinationsPage = lazy(() => import("@/components/DestinationsPage").then((module) => ({ default: module.DestinationsPage })));
@@ -182,6 +182,9 @@ function App() {
         console.error("Failed to import profile from file:", err);
       }
     });
+    const offRulesChanged = listen<RuleSet>("rules-changed", (event) => {
+      onRulesChangedExternally(event.payload);
+    });
     // ── Menu bar events ──
     const offMenuNavigate = listen<string>("menu-navigate", (event) => {
       setActiveTab(event.payload as NavTab);
@@ -212,6 +215,7 @@ function App() {
       offDeployProgress.then((fn) => fn());
       offDeployReason.then((fn) => fn());
       offImportFile.then((fn) => fn());
+      offRulesChanged.then((fn) => fn());
       offMenuNavigate.then((fn) => fn());
       offMenuCheckUpdates.then((fn) => fn());
       offMenuImportFile.then((fn) => fn());
