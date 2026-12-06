@@ -11,6 +11,8 @@ import (
 	"time"
 
 	divert "github.com/gone-lib/divert-go"
+
+	"github.com/hoveychen/netferry/relay/internal/sockmark"
 )
 
 // winDivertMethod implements firewall.Method using WinDivert for transparent
@@ -303,6 +305,16 @@ func (w *winDivertMethod) processPacket(pkt []byte, addr *divert.Address) {
 			// Drop by not re-injecting the packet.
 			return
 		}
+	}
+
+	// ── The tunnel's own direct dials ────────────────────────────────────
+	// WinDivert runs in this process and has no socket mark to match, so
+	// direct-route and speedtest dials bind a local port registered with
+	// sockmark before their SYN leaves. Without this they would be DNATed
+	// straight back into the proxy (a redirect loop).
+	if proto == 6 && sockmark.IsBypassTCPPort(srcPort) {
+		w.handle.Send(pkt, addr)
+		return
 	}
 
 	// ── Proxy response (reverse NAT) ─────────────────────────────────────

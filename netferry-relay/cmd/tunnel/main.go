@@ -36,6 +36,10 @@ func main() {
 			checkSkillNotice()
 			runConns(os.Args[2:])
 			return
+		case "speedtest":
+			checkSkillNotice()
+			runSpeedtest(os.Args[2:])
+			return
 		case "install-claude-skill":
 			runInstallClaudeSkill(os.Args[2:])
 			return

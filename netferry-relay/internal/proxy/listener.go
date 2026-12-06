@@ -256,7 +256,8 @@ func handleDirect(clientConn net.Conn, br io.Reader, dstAddr, srcAddr, host stri
 				counters.ConnAddTx(connID, int64(wrote))
 			}
 		}}, br)
-		if tc, ok := remote.(*net.TCPConn); ok {
+		// Interface, not *net.TCPConn: the Windows bypass dialer wraps it.
+		if tc, ok := remote.(interface{ CloseWrite() error }); ok {
 			tc.CloseWrite()
 		}
 		done <- copyResult{direction: "upload", bytes: n, err: normalizeCopyErr(err)}

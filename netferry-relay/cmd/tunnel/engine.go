@@ -16,6 +16,7 @@ import (
 	"github.com/hoveychen/netferry/relay/internal/mux"
 	"github.com/hoveychen/netferry/relay/internal/netmon"
 	"github.com/hoveychen/netferry/relay/internal/proxy"
+	"github.com/hoveychen/netferry/relay/internal/speedtest"
 	"github.com/hoveychen/netferry/relay/internal/stats"
 )
 
@@ -491,6 +492,12 @@ func (e *Engine) Run(stopCh <-chan struct{}) error {
 			}
 		}()
 	}
+
+	// ── Speedtest (POST /speedtest on the stats server) ──────────────────────
+	// Measured from inside this process: its direct dials are exempt from the
+	// firewall capture, which an external CLI's would not be.
+	e.counters.SetSpeedTestHandler(speedtest.NewHandler(speedTestDialers(tunnelClient)))
+	defer e.counters.SetSpeedTestHandler(nil)
 
 	// ── Start TCP proxy (transparent on Unix, SOCKS5 on Windows) ─────────────
 	proxyErrCh := make(chan error, 1)
