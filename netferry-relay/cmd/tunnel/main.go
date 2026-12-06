@@ -36,6 +36,9 @@ func main() {
 			checkSkillNotice()
 			runConns(os.Args[2:])
 			return
+		case "rules":
+			runRules(os.Args[2:])
+			return
 		case "install-claude-skill":
 			runInstallClaudeSkill(os.Args[2:])
 			return

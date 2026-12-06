@@ -1,0 +1,2 @@
+{"knownHosts":["a.com","b.com"],"rules":{"old.com":{"kind":"tunnel","profileId":"p1"},"bare.com":"DIRECT","gone.com":"blocked"},
+ "ruleGroups":[{"id":"g1","name":"中国大陆 <&>","domains":["baidu.com","=qq.com"],"route":{"kind":"direct"}}],"finalRoute":{"kind":"direct"}}
