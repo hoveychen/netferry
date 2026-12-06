@@ -111,19 +111,6 @@ flags:
 	printSpeedtest(os.Stdout, r)
 }
 
-// resolveStatsPort: flag, then $NETFERRY_STATS_PORT, then the port cache.
-func resolveStatsPort(flagPort int) int {
-	if flagPort != 0 {
-		return flagPort
-	}
-	if s := os.Getenv("NETFERRY_STATS_PORT"); s != "" {
-		if p, _ := strconv.Atoi(s); p != 0 {
-			return p
-		}
-	}
-	return loadPortCache().StatsPort
-}
-
 // printSpeedtest renders one row per mode so the paths read side by side,
 // then the verdict and per-mode details ("-" = not measured on that path):
 //

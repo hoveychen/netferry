@@ -148,6 +148,13 @@ func compileRouteTable(t RouteTable) *compiledRoutes {
 	return cr
 }
 
+// NormalizeRouteTable returns t in the normalized form GET /routes serves
+// (lowercased override keys, normalized kinds, valid group scopes only, final
+// restricted to tunnel/direct), so two tables can be compared for equality.
+func NormalizeRouteTable(t RouteTable) RouteTable {
+	return compileRouteTable(t).table
+}
+
 // lookup resolves the route for an (already normalized) destination key.
 func (cr *compiledRoutes) lookup(key string) RouteMode {
 	// 1. Per-host overrides: exact, then most specific *.suffix.

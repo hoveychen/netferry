@@ -643,55 +643,60 @@ fn handle_stats_port_line(app: &AppHandle, line: &str) -> bool {
     false
 }
 
-/// Immediately push persisted priorities and routes to the Go sidecar's HTTP
-/// API. Uses raw TCP to avoid depending on an async HTTP client.
-fn push_persisted_rules_to_sidecar(app: &AppHandle, port: u16) {
-    use crate::priorities;
+/// POST `body` to the sidecar's stats API. Uses raw TCP to avoid depending on
+/// an async HTTP client.
+fn post_to_sidecar(port: u16, path: &str, body: &str) -> Result<(), String> {
     use std::io::{Read, Write};
     use std::net::TcpStream;
 
-    let post = |path: &str, body: &str| -> Result<(), String> {
-        let addr = format!("127.0.0.1:{}", port);
-        let mut stream = TcpStream::connect(&addr).map_err(|e| e.to_string())?;
-        stream
-            .set_write_timeout(Some(std::time::Duration::from_secs(2)))
-            .ok();
-        stream
-            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-            .ok();
-        let req = format!(
-            "POST {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            path, port, body.len(), body
-        );
-        stream.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
-        // Drain the response.
-        let mut buf = [0u8; 512];
-        let _ = stream.read(&mut buf);
-        Ok(())
-    };
+    let addr = format!("127.0.0.1:{}", port);
+    let mut stream = TcpStream::connect(&addr).map_err(|e| e.to_string())?;
+    stream
+        .set_write_timeout(Some(std::time::Duration::from_secs(2)))
+        .ok();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .ok();
+    let req = format!(
+        "POST {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        path, port, body.len(), body
+    );
+    stream.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+    // Drain the response.
+    let mut buf = [0u8; 512];
+    let _ = stream.read(&mut buf);
+    Ok(())
+}
+
+/// Push the global rule set in the sidecar's `/routes` shape (per-host
+/// overrides, ordered rule groups, fallback). The sidecar does all matching;
+/// nothing is compiled client-side.
+pub fn push_routes_to_sidecar(port: u16, set: &RuleSet) {
+    if let Ok(body) = serde_json::to_string(&routes_body(set)) {
+        if let Err(e) = post_to_sidecar(port, "/routes", &body) {
+            log::warn!("push routes to sidecar: {}", e);
+        }
+    }
+}
+
+/// Immediately push persisted priorities and routes to the Go sidecar's HTTP
+/// API.
+fn push_persisted_rules_to_sidecar(app: &AppHandle, port: u16) {
+    use crate::priorities;
 
     // Push priorities.
     if let Ok(prios) = priorities::load_priorities(app) {
         if !prios.is_empty() {
             if let Ok(body) = serde_json::to_string(&prios) {
-                if let Err(e) = post("/priorities", &body) {
+                if let Err(e) = post_to_sidecar(port, "/priorities", &body) {
                     log::warn!("push priorities to sidecar: {}", e);
                 }
             }
         }
     }
 
-    // Push the global rule set in the sidecar's `/routes` shape (per-host
-    // overrides, ordered rule groups, fallback). The sidecar does all
-    // matching; nothing is compiled client-side.
     match crate::rules::load_rules(app) {
-        Ok(set) => {
-            if let Ok(body) = serde_json::to_string(&routes_body(&set)) {
-                if let Err(e) = post("/routes", &body) {
-                    log::warn!("push routes to sidecar: {}", e);
-                }
-            }
-        }
+        Ok(set) => push_routes_to_sidecar(port, &set),
         Err(e) => log::warn!("load rules for sidecar push: {}", e),
     }
 }
@@ -699,7 +704,7 @@ fn push_persisted_rules_to_sidecar(app: &AppHandle, port: u16) {
 /// Body for the sidecar's `POST /routes`:
 /// `{overrides: {host: route}, groups: [{domains, route, ..}], final: route}`.
 /// `ruleGroups` are sent as-is (the sidecar ignores `id`/`name`).
-fn routes_body(set: &RuleSet) -> serde_json::Value {
+pub(crate) fn routes_body(set: &RuleSet) -> serde_json::Value {
     serde_json::json!({
         "overrides": set.rules,
         "groups": set.rule_groups,

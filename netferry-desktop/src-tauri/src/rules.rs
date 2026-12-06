@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Manager};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
+use tauri::{AppHandle, Emitter, Manager};
 
 pub const KNOWN_HOSTS_CAP: usize = 1000;
 
@@ -237,16 +239,18 @@ fn read_rules_file(path: &Path) -> Result<Option<RuleSet>, String> {
 }
 
 /// Atomic write: temp file in the same directory, then rename over the target.
-fn write_rules_file(path: &Path, set: &RuleSet) -> Result<(), String> {
+/// Returns the bytes written.
+fn write_rules_file(path: &Path, set: &RuleSet) -> Result<Vec<u8>, String> {
     let set = set.clone().normalized();
     let json = serde_json::to_string_pretty(&set)
         .map_err(|e| format!("Failed to serialize rules: {e}"))?;
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, json).map_err(|e| format!("Failed to write {}: {e}", tmp.display()))?;
+    fs::write(&tmp, &json).map_err(|e| format!("Failed to write {}: {e}", tmp.display()))?;
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         format!("Failed to replace {}: {e}", path.display())
-    })
+    })?;
+    Ok(json.into_bytes())
 }
 
 /// Load `rules.json` from `dir`, migrating from `groups/*.json` (plus any
@@ -303,8 +307,164 @@ pub fn ensure_migrated(app: &AppHandle) -> Result<(), String> {
     load_rules(app).map(|_| ())
 }
 
-pub fn save_rules(app: &AppHandle, set: &RuleSet) -> Result<(), String> {
-    write_rules_file(&rules_path_in(&data_dir(app)?), set)
+/// Persist the UI's rule set. `base` is the rule set the UI edited from; when
+/// rules.json changed underneath it (e.g. `netferry-tunnel rules add`), the
+/// UI's edit is three-way merged onto the file instead of overwriting it.
+/// Returns what was written.
+pub fn save_rules(app: &AppHandle, set: &RuleSet, base: Option<&RuleSet>) -> Result<RuleSet, String> {
+    let path = rules_path_in(&data_dir(app)?);
+    app.state::<RulesSync>().save(&path, set, base)
+}
+
+// ── External edits (netferry-tunnel rules, hand edits) ──────────────────────
+
+/// Emitted with the new [`RuleSet`] when rules.json is changed by something
+/// other than the desktop app.
+pub const RULES_CHANGED_EVENT: &str = "rules-changed";
+
+const WATCH_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Three-way merge of the UI's edit (`ours`, made from `base`) onto the file's
+/// current content (`theirs`):
+/// - rules: start from theirs; every key the UI changed (added, edited or
+///   removed relative to base) is applied on top — a key both sides changed
+///   takes the UI's value (the later save wins);
+/// - ruleGroups / finalRoute: the UI's value if it changed them, else theirs;
+/// - knownHosts: theirs plus the UI's hosts it doesn't have (observation
+///   history only, never lost).
+pub fn merge3(base: &RuleSet, ours: &RuleSet, theirs: &RuleSet) -> RuleSet {
+    let mut out = theirs.clone();
+    let keys: std::collections::BTreeSet<&String> = base.rules.keys().chain(ours.rules.keys()).collect();
+    for k in keys {
+        let (b, o) = (base.rules.get(k), ours.rules.get(k));
+        if b == o {
+            continue;
+        }
+        match o {
+            Some(v) => {
+                out.rules.insert(k.clone(), v.clone());
+            }
+            None => {
+                out.rules.remove(k);
+            }
+        }
+    }
+    if ours.rule_groups != base.rule_groups {
+        out.rule_groups = ours.rule_groups.clone();
+    }
+    if ours.final_route != base.final_route {
+        out.final_route = ours.final_route.clone();
+    }
+    let have: HashSet<&String> = theirs.known_hosts.iter().collect();
+    let extra: Vec<String> = ours.known_hosts.iter().filter(|h| !have.contains(h)).cloned().collect();
+    out.known_hosts.extend(extra);
+    out.normalized()
+}
+
+/// Tracks the rules.json content the desktop itself last wrote or read, so
+/// the watcher can tell external edits from its own saves (no feedback loop).
+#[derive(Default)]
+pub struct RulesSync {
+    inner: Mutex<SyncInner>,
+}
+
+#[derive(Default)]
+struct SyncInner {
+    /// Bytes of rules.json as last written or seen by the desktop.
+    known: Option<Vec<u8>>,
+    /// (mtime, len) of rules.json when `known` was recorded; a cheap
+    /// pre-check so idle polls don't read the file.
+    stamp: Option<(SystemTime, u64)>,
+}
+
+fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let m = fs::metadata(path).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
+impl RulesSync {
+    /// Save `set` (merged onto the file when it diverged from `base`) and
+    /// record the written bytes as our own.
+    pub fn save(&self, path: &Path, set: &RuleSet, base: Option<&RuleSet>) -> Result<RuleSet, String> {
+        let mut inner = self.inner.lock().map_err(|e| e.to_string())?;
+        let target = match (base, read_rules_file(path)?) {
+            (Some(base), Some(disk)) if disk != base.clone().normalized() => {
+                log::info!("rules: rules.json changed outside the app; merging the UI edit onto it");
+                merge3(&base.clone().normalized(), &set.clone().normalized(), &disk)
+            }
+            _ => set.clone().normalized(),
+        };
+        let bytes = write_rules_file(path, &target)?;
+        inner.known = Some(bytes);
+        inner.stamp = file_stamp(path);
+        Ok(target)
+    }
+
+    /// Returns the new rule set when rules.json now holds content the desktop
+    /// didn't write. A missing or unparseable file (e.g. a hand edit in
+    /// progress) yields None and is retried on the next change.
+    pub fn poll(&self, path: &Path) -> Option<RuleSet> {
+        let mut inner = self.inner.lock().ok()?;
+        let stamp = file_stamp(path)?;
+        if inner.stamp == Some(stamp) {
+            return None;
+        }
+        let bytes = fs::read(path).ok()?;
+        inner.stamp = Some(stamp);
+        if inner.known.as_deref() == Some(bytes.as_slice()) {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        let set = if text.trim().is_empty() {
+            RuleSet::default()
+        } else {
+            match serde_json::from_str::<RuleSet>(&text) {
+                Ok(s) => s.normalized(),
+                Err(e) => {
+                    log::warn!("rules: ignoring unparseable rules.json change: {e}");
+                    return None;
+                }
+            }
+        };
+        inner.known = Some(bytes);
+        Some(set)
+    }
+}
+
+/// Poll rules.json once a second; on an external change push the new table to
+/// the running tunnel and tell the UI. Polling (not FS events) keeps this
+/// dependency-free and robust to atomic-rename writers on every platform.
+pub fn spawn_watcher(app: AppHandle) {
+    std::thread::spawn(move || {
+        let path = match data_dir(&app) {
+            Ok(d) => rules_path_in(&d),
+            Err(e) => {
+                log::warn!("rules watcher disabled: {e}");
+                return;
+            }
+        };
+        let sync = app.state::<RulesSync>();
+        // Prime the baseline with the current file; it is not a change.
+        let _ = sync.poll(&path);
+        loop {
+            std::thread::sleep(WATCH_INTERVAL);
+            let Some(set) = sync.poll(&path) else { continue };
+            log::info!(
+                "rules: rules.json changed externally ({} rules), reloading",
+                set.rules.len()
+            );
+            let port = app
+                .state::<crate::sidecar::AppState>()
+                .stats_port
+                .lock()
+                .ok()
+                .and_then(|g| *g);
+            if let Some(port) = port {
+                crate::sidecar::push_routes_to_sidecar(port, &set);
+            }
+            let _ = app.emit(RULES_CHANGED_EVENT, &set);
+        }
+    });
 }
 
 #[cfg(test)]
@@ -482,6 +642,110 @@ mod tests {
         let on_disk: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(dir.join("rules.json")).unwrap()).unwrap();
         assert_eq!(on_disk["finalRoute"], json!({"kind": "tunnel"}));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ── Go CLI parity (netferry-tunnel rules) ──
+
+    const GO_GOLDEN: &str =
+        include_str!("../../../netferry-relay/cmd/tunnel/testdata/rules_golden.json");
+    const GO_GOLDEN_ROUTES: &str =
+        include_str!("../../../netferry-relay/cmd/tunnel/testdata/rules_golden_routes.json");
+
+    /// The Go CLI's TestRulesEditMatchesRustGolden asserts it writes exactly
+    /// these bytes; here serde must produce the same bytes from them, so the
+    /// CLI's output is the desktop's canonical serialization (no spurious
+    /// rewrites, RouteMode shape `{"kind": ..}`).
+    #[test]
+    fn go_cli_golden_is_serde_canonical() {
+        let set: RuleSet = serde_json::from_str(GO_GOLDEN).unwrap();
+        assert_eq!(serde_json::to_string_pretty(&set.clone().normalized()).unwrap(), GO_GOLDEN);
+        assert_eq!(set.rules["[2001:db8::1]"], rm("tunnel"));
+        assert_eq!(set.rules["*.eastmoney.com"], rm("direct"));
+    }
+
+    /// After reloading the CLI-written file the desktop pushes the same table
+    /// the Go test read back from the tunnel's GET /routes.
+    #[test]
+    fn reloaded_golden_pushes_tunnel_table() {
+        let set: RuleSet = serde_json::from_str(GO_GOLDEN).unwrap();
+        let mut body = crate::sidecar::routes_body(&set);
+        for g in body["groups"].as_array_mut().unwrap() {
+            let g = g.as_object_mut().unwrap();
+            g.remove("id"); // ignored by the tunnel
+            g.remove("name");
+        }
+        let want: serde_json::Value = serde_json::from_str(GO_GOLDEN_ROUTES).unwrap();
+        assert_eq!(body, want);
+    }
+
+    fn set_with(rules: &[(&str, &str)], hosts: &[&str]) -> RuleSet {
+        RuleSet {
+            rules: rules.iter().map(|(h, k)| (h.to_string(), rm(k))).collect(),
+            known_hosts: hosts.iter().map(|h| h.to_string()).collect(),
+            ..RuleSet::default()
+        }
+    }
+
+    #[test]
+    fn merge3_keeps_external_rules() {
+        let base = set_with(&[("a.com", "direct"), ("b.com", "tunnel")], &["x"]);
+        // CLI: add c.com, change b.com, remove a.com.
+        let theirs = set_with(&[("b.com", "blocked"), ("c.com", "direct")], &["x"]);
+        // UI (stale): only observed a new host.
+        let ours = set_with(&[("a.com", "direct"), ("b.com", "tunnel")], &["x", "y"]);
+        let m = merge3(&base, &ours, &theirs);
+        assert_eq!(m.rules, theirs.rules);
+        assert_eq!(m.known_hosts, ["x", "y"]);
+
+        // UI edited d.com and b.com: its keys win, the CLI's others survive.
+        let ours = set_with(&[("a.com", "direct"), ("b.com", "direct"), ("d.com", "blocked")], &["x"]);
+        let m = merge3(&base, &ours, &theirs);
+        assert_eq!(m.rules, set_with(&[("b.com", "direct"), ("c.com", "direct"), ("d.com", "blocked")], &[]).rules);
+
+        // UI changed the final route; CLI didn't touch it.
+        let mut ours2 = base.clone();
+        ours2.final_route = rm("direct");
+        assert_eq!(merge3(&base, &ours2, &theirs).final_route, rm("direct"));
+        assert_eq!(merge3(&base, &base, &theirs).final_route, rm("tunnel"));
+    }
+
+    #[test]
+    fn watcher_ignores_own_saves_and_reports_external_edits() {
+        let dir = temp_dir("watch");
+        let path = rules_path_in(&dir);
+        let sync = RulesSync::default();
+        assert!(sync.poll(&path).is_none(), "missing file");
+
+        let base = set_with(&[("a.com", "direct")], &[]);
+        sync.save(&path, &base, None).unwrap();
+        assert!(sync.poll(&path).is_none(), "own save is not a change");
+
+        // External writer (the Go CLI) replaces the file atomically.
+        std::thread::sleep(Duration::from_millis(5));
+        let tmp = dir.join(".rules.json.tmp.1");
+        fs::write(&tmp, GO_GOLDEN).unwrap();
+        fs::rename(&tmp, &path).unwrap();
+        let reloaded = sync.poll(&path).expect("external edit detected");
+        assert_eq!(reloaded, serde_json::from_str::<RuleSet>(GO_GOLDEN).unwrap().normalized());
+        assert!(sync.poll(&path).is_none(), "reported once");
+
+        // A stale UI save (edited from `base`) merges onto the CLI's file
+        // instead of clobbering it.
+        let mut ui = base.clone();
+        ui.rules.insert("ui.com".into(), rm("blocked"));
+        let saved = sync.save(&path, &ui, Some(&base)).unwrap();
+        assert_eq!(saved.rules["ui.com"], rm("blocked"));
+        assert_eq!(saved.rules["example.com"], rm("direct"), "CLI rule kept");
+        assert!(!saved.rules.contains_key("a.com"), "CLI's file had no a.com; UI didn't change it");
+        assert_eq!(saved.final_route, rm("direct"));
+        assert_eq!(read_rules_file(&path).unwrap().unwrap(), saved);
+        assert!(sync.poll(&path).is_none(), "merged save is ours");
+
+        // A torn / hand-edited invalid file is ignored, not applied.
+        std::thread::sleep(Duration::from_millis(5));
+        fs::write(&path, "{ not json").unwrap();
+        assert!(sync.poll(&path).is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 }

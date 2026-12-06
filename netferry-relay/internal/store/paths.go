@@ -111,6 +111,16 @@ func RulesPath() (string, error) {
 	return filepath.Join(d, "rules.json"), nil
 }
 
+// RulesFilePath returns where rules.json lives without creating DataDir, for
+// callers that must not leave an empty desktop data directory behind.
+func RulesFilePath() (string, error) {
+	d, err := dataDirPath()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(d, "rules.json"), nil
+}
+
 // RoutesPath returns the path to routes.json (global, non-group).
 func RoutesPath() (string, error) {
 	d, err := DataDir()

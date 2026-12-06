@@ -1,0 +1,42 @@
+{
+  "rules": {
+    "*.eastmoney.com": {
+      "kind": "direct"
+    },
+    "1.2.3.4": {
+      "kind": "blocked"
+    },
+    "[2001:db8::1]": {
+      "kind": "tunnel"
+    },
+    "bare.com": {
+      "kind": "direct"
+    },
+    "example.com": {
+      "kind": "direct"
+    },
+    "old.com": {
+      "kind": "tunnel"
+    }
+  },
+  "ruleGroups": [
+    {
+      "id": "g1",
+      "name": "中国大陆 <&>",
+      "domains": [
+        "baidu.com",
+        "=qq.com"
+      ],
+      "route": {
+        "kind": "direct"
+      }
+    }
+  ],
+  "finalRoute": {
+    "kind": "direct"
+  },
+  "knownHosts": [
+    "a.com",
+    "b.com"
+  ]
+}
