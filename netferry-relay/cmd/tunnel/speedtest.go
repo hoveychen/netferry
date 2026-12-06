@@ -40,11 +40,11 @@ flags:
 		fs.PrintDefaults()
 	}
 	var (
-		port     = fs.Int("port", 0, "destination port for a host / IP target (default 443)")
+		port     = fs.Int("target-port", 0, "destination port for a host / IP target (default 443; host:port also works)")
 		modes    = fs.String("mode", "direct,tunnel", "modes to measure, in order: direct, tunnel")
 		duration = fs.Duration("duration", speedtest.DefaultDuration, fmt.Sprintf("download time for a URL target (max %s)", speedtest.MaxDuration))
 		asJSON   = fs.Bool("json", false, "print the raw JSON response")
-		stats    = fs.Int("stats-port", 0, "stats server port (default: $NETFERRY_STATS_PORT, then the port cache)")
+		stats    = fs.Int("port", 0, "stats server port, as in conns/rules (default: $NETFERRY_STATS_PORT, then the port cache)")
 	)
 	// Allow flags after the target: parse, take a positional, parse the rest.
 	var targets []string
@@ -75,7 +75,7 @@ flags:
 
 	p := resolveStatsPort(*stats)
 	if p == 0 {
-		fatalf("speedtest: stats port unknown (no %s); pass --stats-port", portCachePath())
+		fatalf("speedtest: stats port unknown (no %s); pass --port", portCachePath())
 	}
 	body, _ := json.Marshal(req)
 	hc := http.Client{Timeout: speedtest.Budget(req) + 5*time.Second}
