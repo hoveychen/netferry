@@ -1,0 +1,36 @@
+{
+  "overrides": {
+    "*.eastmoney.com": {
+      "kind": "direct"
+    },
+    "1.2.3.4": {
+      "kind": "blocked"
+    },
+    "[2001:db8::1]": {
+      "kind": "tunnel"
+    },
+    "bare.com": {
+      "kind": "direct"
+    },
+    "example.com": {
+      "kind": "direct"
+    },
+    "old.com": {
+      "kind": "tunnel"
+    }
+  },
+  "groups": [
+    {
+      "domains": [
+        "baidu.com",
+        "=qq.com"
+      ],
+      "route": {
+        "kind": "direct"
+      }
+    }
+  ],
+  "final": {
+    "kind": "direct"
+  }
+}

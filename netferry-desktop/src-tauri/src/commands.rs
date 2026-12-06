@@ -114,8 +114,8 @@ pub fn get_rules(app: AppHandle) -> Result<RuleSet, String> {
 }
 
 #[tauri::command]
-pub fn save_rules(app: AppHandle, rules: RuleSet) -> Result<(), String> {
-    rules::save_rules(&app, &rules)
+pub fn save_rules(app: AppHandle, rules: RuleSet, base: Option<RuleSet>) -> Result<RuleSet, String> {
+    rules::save_rules(&app, &rules, base.as_ref())
 }
 
 // ── Profile groups (P1: data-layer only; runtime still uses flat profile list) ──

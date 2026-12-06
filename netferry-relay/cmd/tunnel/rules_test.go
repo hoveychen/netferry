@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -62,7 +63,6 @@ func TestRulesEditMatchesRustGolden(t *testing.T) {
 	in, _ := os.ReadFile("testdata/rules_legacy_input.json")
 	golden, _ := os.ReadFile("testdata/rules_golden.json")
 	env, _, _ := newTestEnv(t, string(in))
-	env.port = 0 // no tunnel
 	for _, a := range [][2]string{
 		{"Example.COM.", "direct"},
 		{"*.EastMoney.com", "direct"},
@@ -82,6 +82,27 @@ func TestRulesEditMatchesRustGolden(t *testing.T) {
 	}
 	if m, _ := filepath.Glob(filepath.Join(filepath.Dir(env.path), "*tmp*")); len(m) != 0 {
 		t.Fatalf("temp files left behind: %v", m)
+	}
+
+	// The tunnel's table after the edits is the golden /routes table; the Rust
+	// test checks the desktop pushes the same table after reloading the file.
+	live, err := getLiveRoutes(env.port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotRoutes, _ := json.Marshal(live)
+	wantRoutes, _ := os.ReadFile("testdata/rules_golden_routes.json")
+	if os.Getenv("UPDATE_GOLDEN") != "" {
+		var b bytes.Buffer
+		json.Indent(&b, gotRoutes, "", "  ")
+		os.WriteFile("testdata/rules_golden_routes.json", b.Bytes(), 0o644)
+		return
+	}
+	var a, b any
+	json.Unmarshal(gotRoutes, &a)
+	json.Unmarshal(wantRoutes, &b)
+	if !reflect.DeepEqual(a, b) {
+		t.Fatalf("tunnel /routes = %s, want golden %s", gotRoutes, wantRoutes)
 	}
 }
 

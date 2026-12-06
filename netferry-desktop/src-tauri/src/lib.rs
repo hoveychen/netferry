@@ -107,6 +107,11 @@ pub fn run() {
                 log::warn!("migrate_v2 failed (non-fatal): {e}");
             }
 
+            // Pick up rules.json edits made outside the app (netferry-tunnel
+            // rules add/rm, hand edits): reload, push to the tunnel, notify UI.
+            app.manage(rules::RulesSync::default());
+            rules::spawn_watcher(app.handle().clone());
+
             tray::setup_tray(app.handle())?;
             menu::setup_menu(app.handle())?;
 
