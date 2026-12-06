@@ -1,15 +1,16 @@
 ---
 name: netferry-tunnel
-version: 3
-description: Use when a website, API, git remote, package registry or other network request is slow, hanging, timing out, reset or failing on a machine running the NetFerry tunnel (desktop app or netferry-tunnel CLI), or when asked which connections went through the tunnel, whether a host was routed direct or via the tunnel, or why a connection closed.
+version: 4
+description: Use when a website, API, git remote, package registry or other network request is slow, hanging, timing out, reset or failing on a machine running the NetFerry tunnel (desktop app or netferry-tunnel CLI), or when asked which connections went through the tunnel, whether a host was routed direct or via the tunnel, or why a connection closed. Also use when asked to make a host / IP / domain go direct or through the tunnel (add, change or remove a NetFerry route rule), or to compare a destination's speed direct vs through the tunnel.
 ---
 
-# netferry-tunnel — inspect the running NetFerry tunnel's connections
+# netferry-tunnel — inspect connections, speed-test routes, edit route rules
 
 NetFerry is a transparent proxy: while it runs, outbound TCP is routed either
 through an SSH/mux tunnel or directly, per the user's route rules. The running
 tunnel keeps a history of its connections that you can query to diagnose
-network problems instead of guessing.
+network problems instead of guessing. It can also measure one destination
+direct vs through the tunnel (`speedtest`) and edit the route rules (`rules`).
 
 ## Binary
 
@@ -107,10 +108,76 @@ The same data is served at
 `GET http://127.0.0.1:<stats-port>/connections?host=&since=&until=&route=&min_dur=&min_bytes=&errors=&sort=&group=&limit=`
 (`group=` is the CLI's `--by`, `min_dur=` takes a duration).
 
+### `netferry-tunnel speedtest <host|IP|host:port|URL>`
+
+Asks the **running tunnel** to reach one destination twice — directly and
+through the tunnel — and prints both side by side. The tunnel process does the
+measuring because a connection you open yourself (curl, ping) is captured by
+the transparent proxy and always takes the current route: **never use your own
+curl timing as "direct" while the tunnel runs.** Route rules are ignored here;
+each mode is forced. Needs the tunnel connected; no root.
+
+- Ports 80/443 and URLs get an HTTP GET (TLS for 443/https); other ports wait
+  2s for the server to speak first.
+- Only a URL target measures download throughput (`--duration`, default a few
+  seconds, max 30s). For a bandwidth decision pass a URL that serves a large
+  file; for a latency decision a bare host is enough.
+- Flags: `--target-port <n>` (default 443; `host:port` also works),
+  `--mode direct,tunnel`, `--duration 5s`, `--json`, `--port` (stats port, as
+  in `conns`).
+- Columns: `DNS` (direct only), `CONNECT` (direct only — the tunnel does not
+  acknowledge the remote connect, so it is folded into its TLS / FIRST_BYTE),
+  `TLS`, `FIRST_BYTE` = total time from start to the first response byte — the
+  one latency number comparable across modes — `HTTP`, `DOWNLOAD`, `RATE`.
+- `verdict:` names the faster mode (`similar` when within 20%), based on
+  download rate when measured, otherwise first byte.
+- A failed mode shows `FAIL:<stage>` (dns / connect / tls / request /
+  response / download) plus a `# <mode>: error[...]` line; `tunnel server:`
+  errors mean the remote end could not reach it. A failing direct mode often
+  means the destination is blocked locally — that alone is a reason to keep it
+  on the tunnel. `certError` on direct only may mean interception.
+- Exit code 1 only for a bad request; one mode failing still exits 0.
+- It measures once: if the two are close, run it again before concluding.
+- Direct DNS uses the system resolver, which the tunnel's DNS capture may still
+  send through the tunnel, so `DNS` is what a direct-routed app would see, not
+  pure local DNS. Only one speedtest runs at a time (409 otherwise).
+- Speedtest connections are not recorded in `conns`.
+
+```bash
+netferry-tunnel speedtest github.com                              # latency: TCP/TLS/first byte both ways
+netferry-tunnel speedtest https://speed.cloudflare.com/__down?bytes=50000000 --duration 8s   # bandwidth
+netferry-tunnel speedtest 10.0.0.5:5432                           # non-HTTP port: banner / connect only
+```
+
+### `netferry-tunnel rules list|add|rm`
+
+Reads and changes the per-host route rules. Changes are saved to the desktop
+app's `rules.json` (the desktop UI picks them up) **and** pushed to the running
+tunnel, so they apply to new connections at once — existing connections keep
+their old route. **This changes the user's live network: only add / remove a
+rule when the user asked for it, and tell them what you changed.**
+
+- `rules list` — per-host rules, rule groups (first match wins), final route,
+  and whether the running tunnel uses the same table (`in sync` / `OUT OF
+  SYNC` with the differences). `--json` for parsing.
+- `rules add <target> <direct|tunnel|blocked>` — add or replace one rule.
+- `rules rm <target>` — remove one rule.
+- `<target>`: exact host (`example.com` — the apex only), wildcard
+  (`*.example.com` — every subdomain, **not** the apex; add both to cover a
+  whole site), or a single IP (`1.2.3.4`, `2001:db8::1`). CIDR ranges are not
+  supported.
+- Precedence: per-host rules > rule groups > final route.
+- Flags: `--rules-file <path>` (default: the desktop app's data dir, e.g.
+  `~/Library/Application Support/com.hoveychen.netferry/rules.json`;
+  `$NETFERRY_DATA_DIR` overrides it), `--port` (stats port).
+- `tunnel: not running` — saved, applies on next connect. `note: no
+  rules.json` — the tunnel runs without the desktop app; only the live table
+  changed and is lost on restart.
+
 ### `netferry-tunnel install-claude-skill`
 
 Installs or updates this skill into `~/.claude/skills/netferry-tunnel/SKILL.md`,
-recording the binary's current path. `conns` also re-runs it automatically when
+recording the binary's current path. `conns`, `speedtest` and `rules` also re-run it automatically when
 the installed copy is older than the embedded `version:`.
 
 ## Diagnosing a failing request
@@ -126,6 +193,23 @@ the installed copy is older than the embedded `version:`.
    host, or is everything through the tunnel failing?
 5. Only then list individual connections, narrowly:
    `--host <hostname> --errors --since 10m`, or `--sort first-byte --limit 10`.
+
+## Deciding whether a host should go direct or through the tunnel
+
+1. See how it is routed now: `netferry-tunnel conns --host <host> --by route --since 1h`
+   (no history: it has not been used recently; `rules list` shows the rules).
+2. Measure both ways: `netferry-tunnel speedtest <host>` for latency, plus a
+   URL on that host serving a large file when bandwidth matters. Repeat once
+   if the numbers are close.
+3. Report the numbers to the user with your recommendation — direct fails or
+   is much slower: keep it on the tunnel; tunnel clearly slower and direct
+   works: suggest `direct`; within ~20%: usually no rule needed.
+4. Only when the user agrees: `netferry-tunnel rules add <target> <route>`
+   (both `example.com` and `*.example.com` for a whole site; check which
+   hostnames the app really uses with `conns --by host`).
+5. Verify: make a fresh request, then
+   `netferry-tunnel conns --host <host> --since 2m --by route` should show the
+   new route, and `rules list` should say `in sync`.
 
 ## Notes
 
