@@ -559,6 +559,9 @@ func verdict(paths []PathResult) Verdict {
 		if higherBetter {
 			return FormatRate(int64(v))
 		}
+		if v < 10 {
+			return fmt.Sprintf("%.1fms", v)
+		}
 		return fmt.Sprintf("%.0fms", v)
 	}
 	label := "first byte"
