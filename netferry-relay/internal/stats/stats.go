@@ -209,6 +209,8 @@ type Counters struct {
 
 	tunnelsMu sync.RWMutex
 	tunnels   []tunnelEntry // per-pool-member counters, ordered by registration
+
+	speedTest atomic.Pointer[http.Handler] // /speedtest; nil until the tunnel is up
 }
 
 // Snapshot is the JSON payload sent in each "stats" SSE event.
@@ -695,6 +697,7 @@ func (c *Counters) ListenAndServe(preferredPort int) (int, error) {
 	mux.HandleFunc("/priorities", c.handlePriorities)
 	mux.HandleFunc("/routes", c.handleRoutes)
 	mux.HandleFunc("/connections", c.handleConnections)
+	mux.HandleFunc("/speedtest", c.handleSpeedTest)
 
 	c.mu.Lock()
 	c.ln = ln
@@ -707,6 +710,28 @@ func (c *Counters) ListenAndServe(preferredPort int) (int, error) {
 	}()
 
 	return port, nil
+}
+
+// SetSpeedTestHandler installs the /speedtest handler. The engine sets it
+// once the tunnel is connected (the test needs the live mux client) and
+// clears it with nil on disconnect.
+func (c *Counters) SetSpeedTestHandler(h http.Handler) {
+	if h == nil {
+		c.speedTest.Store(nil)
+		return
+	}
+	c.speedTest.Store(&h)
+}
+
+func (c *Counters) handleSpeedTest(w http.ResponseWriter, r *http.Request) {
+	h := c.speedTest.Load()
+	if h == nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		w.Write([]byte(`{"error":"tunnel not connected; speedtest needs a live tunnel"}` + "\n"))
+		return
+	}
+	(*h).ServeHTTP(w, r)
 }
 
 // Close stops the stats HTTP server and the SSE broadcaster. The CLI never
