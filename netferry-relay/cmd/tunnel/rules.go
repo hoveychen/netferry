@@ -231,6 +231,8 @@ func rulesEdit(env rulesEnv, key string, edit func(map[string]string) (string, e
 	case err == nil:
 	case errors.Is(err, os.ErrNotExist) && !env.explicit:
 		return rulesEditLive(env, edit)
+	case errors.Is(err, os.ErrNotExist):
+		return fmt.Errorf("--rules-file %s does not exist", env.path)
 	default:
 		return err
 	}
