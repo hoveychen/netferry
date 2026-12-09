@@ -72,3 +72,64 @@ func TestMuxClientClosesConnCloserOnRun(t *testing.T) {
 		t.Fatal("connCloser was not closed after Run returned (data connection leak)")
 	}
 }
+
+// blockingCloser's Close blocks until release is closed, like ssh.Client.Close
+// on a jump-host channel whose underlying TCP send buffer is stuck.
+type blockingCloser struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingCloser) Close() error {
+	close(b.entered)
+	<-b.release
+	return nil
+}
+
+// TestMuxClientRunReturnsWhenCloserBlocks reproduces the field "black hole"
+// pool member: its smux session had died, but Run was stuck closing the SSH
+// connection over a stalled jump channel, so done was never set, the member
+// was never reconnected, and the pool kept routing streams to it (each failing
+// instantly with "io: read/write on closed pipe") until the user restarted the
+// whole tunnel.
+func TestMuxClientRunReturnsWhenCloserBlocks(t *testing.T) {
+	cli, srv := net.Pipe()
+	mc := NewMuxClient(cli, cli)
+	bc := &blockingCloser{entered: make(chan struct{}), release: make(chan struct{})}
+	defer close(bc.release)
+	mc.SetConnCloser(bc)
+
+	done := make(chan struct{})
+	go func() { _ = mc.Run(); close(done) }()
+
+	srv.Close()
+	cli.Close()
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run did not return while the conn closer was blocked (member never reconnects)")
+	}
+	if !mc.IsClosed() {
+		t.Fatal("IsClosed() = false after Run returned")
+	}
+	select {
+	case <-bc.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("connCloser was never called")
+	}
+}
+
+// TestMuxClientIsClosedFollowsSession verifies a client whose smux session has
+// closed reports IsClosed even before Run has finished tearing down, so the
+// pool stops picking it. A closed session reports NumStreams()==0, which made
+// the dead member the "least loaded" pick for every DNS query.
+func TestMuxClientIsClosedFollowsSession(t *testing.T) {
+	cli, srv := net.Pipe()
+	defer srv.Close()
+	mc := NewMuxClient(cli, cli)
+	mc.session.Close()
+	if !mc.IsClosed() {
+		t.Fatal("IsClosed() = false for a client whose smux session is closed")
+	}
+}
