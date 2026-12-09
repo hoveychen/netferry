@@ -117,8 +117,11 @@ func (c *MuxClient) SetTunnelIndex(idx int, ct *stats.TunnelCounters) {
 // SetFlowControl is a no-op: smux manages flow control internally.
 func (c *MuxClient) SetFlowControl(_ bool, _ int64) {}
 
-// IsClosed reports whether the client's mux session has terminated.
-func (c *MuxClient) IsClosed() bool { return c.done.Load() }
+// IsClosed reports whether the client's mux session has terminated. It also
+// checks the smux session directly so a member counts as dead as soon as its
+// session closes, before Run has noticed: a closed session reports
+// NumStreams()==0 and would otherwise win every least-loaded pick.
+func (c *MuxClient) IsClosed() bool { return c.done.Load() || c.session.IsClosed() }
 
 // NumStreams returns the number of currently open smux streams on this client.
 func (c *MuxClient) NumStreams() int { return c.session.NumStreams() }
@@ -138,21 +141,34 @@ func (c *MuxClient) RoutesCh() <-chan []string { return c.routesCh }
 // Run accepts server-initiated streams (used for route pushes) and blocks
 // until the session dies.
 func (c *MuxClient) Run() error {
-	defer c.done.Store(true)
 	defer func() {
+		// Mark the client dead first so the pool stops picking it, and make
+		// sure the session is closed (Run can also return on a read or
+		// protocol error that leaves it open).
+		c.done.Store(true)
+		c.session.Close()
 		if c.fairWriter != nil {
 			c.fairWriter.Close()
 		}
-		// Close the split-mode ctrl SSH connection so it does not leak when the
-		// member dies or reconnects.
-		if c.ctrlCloser != nil {
-			c.ctrlCloser.Close()
-		}
-		// Close the data-side (main) SSH connection + its keepalive goroutine.
-		// Without this, every pool-member reconnect leaks the old connection,
-		// its fd, and its keepalive goroutine (see SetConnCloser).
-		if c.connCloser != nil {
-			c.connCloser.Close()
+		// Close the split-mode ctrl SSH connection and the data-side (main)
+		// SSH connection + its keepalive, so neither leaks when the member
+		// dies or reconnects (see SetCtrlCloser / SetConnCloser).
+		//
+		// Done in the background: closing an SSH connection that rides a
+		// jump-host channel writes a close message to the jump's TCP
+		// connection, which blocks indefinitely while that link is stalled.
+		// Blocking here kept Run from returning, so the member was never
+		// reconnected and stayed in the pool failing every new stream.
+		ctrl, conn := c.ctrlCloser, c.connCloser
+		if ctrl != nil || conn != nil {
+			go func() {
+				if ctrl != nil {
+					ctrl.Close()
+				}
+				if conn != nil {
+					conn.Close()
+				}
+			}()
 		}
 	}()
 	for {
