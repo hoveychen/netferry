@@ -3,6 +3,7 @@ package netmon
 import (
 	"fmt"
 	"log"
+	"net"
 	"syscall"
 	"time"
 	"unsafe"
@@ -11,7 +12,7 @@ import (
 // Watch opens a netlink routing socket and blocks until a network change is
 // detected (interface up/down, address add/remove, route change).
 // Returns nil on the first relevant change, or an error if the socket fails.
-func Watch(done <-chan struct{}) error {
+func Watch(done <-chan struct{}, firstHop net.IP) error {
 	fd, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_RAW, syscall.NETLINK_ROUTE)
 	if err != nil {
 		return fmt.Errorf("netmon: open netlink socket: %w", err)
@@ -39,7 +40,8 @@ func Watch(done <-chan struct{}) error {
 	// Fingerprint of the network we started on. A relevant event only warrants
 	// a reconnect if the *settled* network differs from this — filtering out
 	// transient interface/address flaps on the same network.
-	baseline := currentFingerprint()
+	sample := fingerprintSampler(firstHop)
+	baseline := sample()
 
 	buf := make([]byte, 4096)
 	for {
@@ -78,8 +80,8 @@ func Watch(done <-chan struct{}) error {
 			// settles back to the baseline fingerprint and is ignored; only a
 			// *stable, different* network (real switch) or a window-long
 			// outage triggers a reconnect.
-			if waitForStableFingerprint(baseline, currentFingerprint, time.Sleep, done) {
-				log.Printf("netmon: network changed (type=%d), signalling reconnect", hdr.Type)
+			if waitForStableFingerprint(baseline, sample, time.Sleep, done) {
+				log.Printf("netmon: network changed (type=%d) %q -> %q, signalling reconnect", hdr.Type, baseline, sample())
 				return nil
 			}
 			log.Printf("netmon: transient network flap (type=%d), same network — ignoring", hdr.Type)

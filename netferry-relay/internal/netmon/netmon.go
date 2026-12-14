@@ -134,6 +134,63 @@ func isLinkLocalCIDR(cidr string) bool {
 	return p.Addr().IsLinkLocalUnicast()
 }
 
+// fingerprintSampler picks how the network is fingerprinted.
+//
+// With a known first-hop IP (the host this process opened raw TCP to), only
+// the egress path towards it matters: the interface + source address the
+// kernel would route that traffic through. Secondary interfaces coming and
+// going — a USB NCM dongle re-enumerating, a VM bridge, another VPN's utun —
+// don't touch the tunnel's TCP connection and must not trigger a reconnect.
+// Observed 2026-12-14: a USB "Agent Dongle" (en13) detaching every few
+// minutes caused 15 full tunnel reconnects in 3 hours while en0, which
+// carried the tunnel, never changed.
+//
+// Without a first hop (e.g. ProxyCommand dial) fall back to the
+// all-interfaces fingerprint.
+func fingerprintSampler(firstHop net.IP) func() string {
+	if firstHop == nil || firstHop.IsUnspecified() {
+		return currentFingerprint
+	}
+	return func() string { return egressFingerprint(firstHop) }
+}
+
+// egressFingerprint returns "iface=srcIP" for the route the kernel would use
+// to reach target, or "" when there is no route (network down / mid-flap).
+// A connected UDP socket performs the route lookup without sending anything.
+func egressFingerprint(target net.IP) string {
+	conn, err := net.DialUDP("udp", nil, &net.UDPAddr{IP: target, Port: 9})
+	if err != nil {
+		return ""
+	}
+	src := conn.LocalAddr().(*net.UDPAddr).IP
+	conn.Close()
+	if src == nil || src.IsUnspecified() {
+		return ""
+	}
+	return egressIfaceName(src) + "=" + src.String()
+}
+
+// egressIfaceName finds the interface holding src; "?" if none matches (the
+// source address alone still identifies the path).
+func egressIfaceName(src net.IP) string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return "?"
+	}
+	for _, iface := range ifaces {
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			if ipn, ok := a.(*net.IPNet); ok && ipn.IP.Equal(src) {
+				return iface.Name
+			}
+		}
+	}
+	return "?"
+}
+
 // currentFingerprint samples the machine's live interfaces and returns their
 // fingerprint. An error reading interfaces yields "" — treated as "unknown",
 // which differs from any real connected state and so errs toward reconnecting.

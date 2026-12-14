@@ -510,7 +510,7 @@ func (e *Engine) Run(stopCh <-chan struct{}) error {
 	defer close(netmonDone)
 	netChangeCh := make(chan error, 1)
 	go func() {
-		netChangeCh <- netmon.Watch(netmonDone)
+		netChangeCh <- netmon.Watch(netmonDone, b.firstHopIP)
 	}()
 
 	// prepareReconnectExit keeps TCP redirect rules in place so traffic is
