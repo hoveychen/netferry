@@ -3,6 +3,7 @@ package netmon
 import (
 	"fmt"
 	"log"
+	"net"
 	"syscall"
 	"time"
 )
@@ -13,8 +14,8 @@ import (
 //
 // Typical usage:
 //
-//	go func() { netChangeCh <- netmon.Watch(ctx) }()
-func Watch(done <-chan struct{}) error {
+//	go func() { netChangeCh <- netmon.Watch(done, firstHopIP) }()
+func Watch(done <-chan struct{}, firstHop net.IP) error {
 	fd, err := syscall.Socket(syscall.AF_ROUTE, syscall.SOCK_RAW, 0)
 	if err != nil {
 		return fmt.Errorf("netmon: open routing socket: %w", err)
@@ -29,7 +30,8 @@ func Watch(done <-chan struct{}) error {
 	// warrants a reconnect if the *settled* network differs from this — which
 	// filters out macOS Wi-Fi power-save flaps on screen lock (the radio drops
 	// and re-adds the same address on the same network).
-	baseline := currentFingerprint()
+	sample := fingerprintSampler(firstHop)
+	baseline := sample()
 
 	buf := make([]byte, 4096)
 	for {
@@ -72,8 +74,8 @@ func Watch(done <-chan struct{}) error {
 			// and then restores it — that settles back to the baseline
 			// fingerprint and is ignored. Only a *stable, different* network
 			// (real switch) or a window-long outage triggers a reconnect.
-			if waitForStableFingerprint(baseline, currentFingerprint, time.Sleep, done) {
-				log.Printf("netmon: network changed (type=%d), signalling reconnect", msgType)
+			if waitForStableFingerprint(baseline, sample, time.Sleep, done) {
+				log.Printf("netmon: network changed (type=%d) %q -> %q, signalling reconnect", msgType, baseline, sample())
 				return nil
 			}
 			log.Printf("netmon: transient network flap (type=%d), same network — ignoring", msgType)

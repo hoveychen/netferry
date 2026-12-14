@@ -1,6 +1,8 @@
 package netmon
 
 import (
+	"net"
+	"strings"
 	"testing"
 	"time"
 )
@@ -184,5 +186,21 @@ func TestWaitForStable_DoneAborts(t *testing.T) {
 	sample := func() string { return "en0=192.168.8.50/24" }
 	if waitForStableFingerprint("en0=10.0.1.71/24", sample, noSleep, done) {
 		t.Fatalf("aborted wait must not report changed")
+	}
+}
+
+func TestFingerprintSampler_NoFirstHopFallsBackToAllInterfaces(t *testing.T) {
+	if got, want := fingerprintSampler(nil)(), currentFingerprint(); got != want {
+		t.Fatalf("nil first hop: got %q, want all-interfaces fingerprint %q", got, want)
+	}
+	if got, want := fingerprintSampler(net.IPv4zero)(), currentFingerprint(); got != want {
+		t.Fatalf("0.0.0.0 first hop: got %q, want all-interfaces fingerprint %q", got, want)
+	}
+}
+
+func TestEgressFingerprint_LoopbackRoute(t *testing.T) {
+	got := egressFingerprint(net.ParseIP("127.0.0.1"))
+	if !strings.HasPrefix(got, "lo") || !strings.HasSuffix(got, "=127.0.0.1") {
+		t.Fatalf("egress to loopback = %q, want lo*=127.0.0.1", got)
 	}
 }
